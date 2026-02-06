@@ -8,25 +8,27 @@ import {
   TextInput,
   Alert,
   Modal,
-  FlatList,
   Platform,
+  ActivityIndicator,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import * as DocumentPicker from "expo-document-picker";
 import * as ImagePicker from "expo-image-picker";
-import * as FileSystem from "expo-file-system";
 import * as Crypto from "expo-crypto";
 import * as Haptics from "expo-haptics";
 import { Image } from "expo-image";
+import { File } from "expo-file-system";
+import { fetch as expoFetch } from "expo/fetch";
 import { router } from "expo-router";
 import Colors from "@/constants/colors";
 import { saveOrder, Order } from "@/lib/storage";
+import { getApiUrl } from "@/lib/query-client";
 
 interface PrintFile {
   id: string;
   uri: string;
   name: string;
-  type: "pdf" | "image";
+  type: "pdf" | "image" | "word";
   mimeType: string;
   size: number;
   pageCount: number;
@@ -36,6 +38,7 @@ interface PrintFile {
   pageRange: string;
   pagesToPrint: number;
   message: string;
+  loading: boolean;
 }
 
 function getFilePrice(file: PrintFile): number {
@@ -68,16 +71,34 @@ function parsePagesToPrint(range: string, totalPages: number): number {
   return pages.size > 0 ? pages.size : totalPages;
 }
 
-async function estimatePdfPages(uri: string): Promise<number> {
+async function countPagesViaServer(uri: string, fileName: string): Promise<number> {
   try {
-    if (Platform.OS === "web") return 1;
-    const fileInfo = await FileSystem.getInfoAsync(uri);
-    if (fileInfo.exists && fileInfo.size) {
-      const estimatedPages = Math.max(1, Math.ceil(fileInfo.size / 50000));
-      return Math.min(estimatedPages, 500);
+    const formData = new FormData();
+    if (Platform.OS === "web") {
+      const response = await fetch(uri);
+      const blob = await response.blob();
+      formData.append("file", blob, fileName);
+    } else {
+      const file = new File(uri);
+      formData.append("file", file as any, fileName);
     }
-    return 1;
-  } catch {
+
+    const apiUrl = getApiUrl();
+    const url = new URL("/api/count-pages", apiUrl);
+
+    const res = await expoFetch(url.toString(), {
+      method: "POST",
+      body: formData,
+    });
+
+    if (!res.ok) {
+      throw new Error("Server error");
+    }
+
+    const data = await res.json();
+    return data.pageCount || 1;
+  } catch (err) {
+    console.warn("Page count failed, defaulting to 1:", err);
     return 1;
   }
 }
@@ -116,25 +137,48 @@ function FileOptionsCard({
               styles.fileTypeIcon,
               {
                 backgroundColor:
-                  file.type === "pdf" ? "#FF3B3010" : "#007AFF10",
+                  file.type === "pdf"
+                    ? "#FF3B3010"
+                    : file.type === "word"
+                      ? "#2B579A10"
+                      : "#007AFF10",
               },
             ]}
           >
             <Ionicons
-              name={file.type === "pdf" ? "document-text" : "image"}
+              name={
+                file.type === "pdf"
+                  ? "document-text"
+                  : file.type === "word"
+                    ? "document"
+                    : "image"
+              }
               size={22}
-              color={file.type === "pdf" ? "#FF3B30" : "#007AFF"}
+              color={
+                file.type === "pdf"
+                  ? "#FF3B30"
+                  : file.type === "word"
+                    ? "#2B579A"
+                    : "#007AFF"
+              }
             />
           </View>
           <View style={styles.fileNameContainer}>
             <Text style={styles.fileName} numberOfLines={1}>
               {file.name}
             </Text>
-            <Text style={styles.filePages}>
-              {file.pageCount} {file.pageCount === 1 ? "página" : "páginas"}
-              {" · "}
-              {(file.size / 1024).toFixed(0)} KB
-            </Text>
+            {file.loading ? (
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginTop: 2 }}>
+                <ActivityIndicator size="small" color={Colors.gold} />
+                <Text style={styles.filePages}>Contando páginas...</Text>
+              </View>
+            ) : (
+              <Text style={styles.filePages}>
+                {file.pageCount} {file.pageCount === 1 ? "página" : "páginas"}
+                {" · "}
+                {(file.size / 1024).toFixed(0)} KB
+              </Text>
+            )}
           </View>
         </View>
         <View style={styles.fileActions}>
@@ -335,10 +379,28 @@ export default function QuickPrintScreen() {
   const totalPrice = files.reduce((sum, f) => sum + getFilePrice(f), 0);
   const totalPages = files.reduce((sum, f) => sum + f.pagesToPrint * f.copies, 0);
 
+  const getFileType = (name: string, mimeType: string): "pdf" | "word" | "image" => {
+    const lower = name.toLowerCase();
+    if (mimeType?.includes("pdf") || lower.endsWith(".pdf")) return "pdf";
+    if (
+      lower.endsWith(".doc") ||
+      lower.endsWith(".docx") ||
+      mimeType?.includes("msword") ||
+      mimeType?.includes("wordprocessingml")
+    )
+      return "word";
+    return "image";
+  };
+
   const handlePickDocuments = async () => {
     try {
       const result = await DocumentPicker.getDocumentAsync({
-        type: ["application/pdf", "image/*"],
+        type: [
+          "application/pdf",
+          "application/msword",
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          "image/*",
+        ],
         multiple: true,
         copyToCacheDirectory: true,
       });
@@ -346,33 +408,40 @@ export default function QuickPrintScreen() {
       if (result.canceled) return;
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
 
-      const newFiles: PrintFile[] = [];
-      for (const asset of result.assets) {
-        const isPdf =
-          asset.mimeType?.includes("pdf") ||
-          asset.name?.toLowerCase().endsWith(".pdf");
-        const pageCount = isPdf
-          ? await estimatePdfPages(asset.uri)
-          : 1;
-
-        newFiles.push({
+      const newFiles: PrintFile[] = result.assets.map((asset) => {
+        const fileType = getFileType(asset.name || "", asset.mimeType || "");
+        return {
           id: Crypto.randomUUID(),
           uri: asset.uri,
           name: asset.name || "Arquivo",
-          type: isPdf ? "pdf" : "image",
+          type: fileType,
           mimeType: asset.mimeType || "",
           size: asset.size || 0,
-          pageCount,
-          colorMode: "pb",
+          pageCount: 1,
+          colorMode: "pb" as const,
           copies: 1,
-          paperType: "a4",
+          paperType: "a4" as const,
           pageRange: "",
-          pagesToPrint: pageCount,
+          pagesToPrint: 1,
           message: "",
-        });
-      }
+          loading: fileType !== "image",
+        };
+      });
 
       setFiles((prev) => [...prev, ...newFiles]);
+
+      for (const file of newFiles) {
+        if (file.type !== "image") {
+          const pageCount = await countPagesViaServer(file.uri, file.name);
+          setFiles((prev) =>
+            prev.map((f) =>
+              f.id === file.id
+                ? { ...f, pageCount, pagesToPrint: pageCount, loading: false }
+                : f
+            )
+          );
+        }
+      }
     } catch (err) {
       Alert.alert("Erro", "Não foi possível selecionar o arquivo.");
     }
@@ -403,6 +472,7 @@ export default function QuickPrintScreen() {
         pageRange: "",
         pagesToPrint: 1,
         message: "",
+        loading: false,
       }));
 
       setFiles((prev) => [...prev, ...newFiles]);
@@ -490,7 +560,7 @@ export default function QuickPrintScreen() {
           </View>
           <Text style={styles.heroTitle}>Impressão Rápida</Text>
           <Text style={styles.heroDesc}>
-            Envie seus arquivos, configure as opções e receba na loja
+            Envie PDFs, Word ou imagens, configure e retire na loja
           </Text>
         </View>
 
@@ -507,7 +577,7 @@ export default function QuickPrintScreen() {
               <View style={styles.uploadBtnIcon}>
                 <Ionicons name="document-attach" size={26} color={Colors.gold} />
               </View>
-              <Text style={styles.uploadBtnLabel}>PDF ou{"\n"}Documento</Text>
+              <Text style={styles.uploadBtnLabel}>PDF, Word{"\n"}ou Documento</Text>
             </Pressable>
             <Pressable
               onPress={handlePickImages}
@@ -529,7 +599,7 @@ export default function QuickPrintScreen() {
             <Ionicons name="cloud-upload-outline" size={48} color={Colors.silverLight} />
             <Text style={styles.emptyTitle}>Nenhum arquivo adicionado</Text>
             <Text style={styles.emptyDesc}>
-              Toque nos botões acima para selecionar PDFs ou imagens do seu dispositivo
+              Toque nos botões acima para selecionar PDFs, Word ou imagens do seu dispositivo
             </Text>
           </View>
         )}
@@ -542,15 +612,15 @@ export default function QuickPrintScreen() {
               </Text>
             </View>
 
-            {file.type === "pdf" && (
+            {(file.type === "pdf" || file.type === "word") && !file.loading && (
               <View style={styles.pageCountEdit}>
                 <Ionicons
-                  name="information-circle-outline"
+                  name="checkmark-circle-outline"
                   size={16}
-                  color={Colors.light.info}
+                  color={Colors.light.success}
                 />
                 <Text style={styles.pageCountEditText}>
-                  Páginas detectadas: {file.pageCount}. Corrija se necessário:
+                  {file.pageCount} {file.pageCount === 1 ? "página detectada" : "páginas detectadas"}. Corrija se necessário:
                 </Text>
                 <TextInput
                   style={styles.pageCountInput}
@@ -654,9 +724,9 @@ export default function QuickPrintScreen() {
               ) : (
                 <View style={styles.pdfPreview}>
                   <Ionicons
-                    name="document-text"
+                    name={previewFile?.type === "word" ? "document" : "document-text"}
                     size={64}
-                    color={Colors.silverLight}
+                    color={previewFile?.type === "word" ? "#2B579A" : Colors.silverLight}
                   />
                   <Text style={styles.pdfPreviewTitle}>
                     {previewFile?.name}
