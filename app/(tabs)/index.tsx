@@ -120,6 +120,32 @@ export default function HomeScreen() {
           </View>
         </LinearGradient>
 
+        <Pressable
+          onPress={() => handlePress("/quick-print")}
+          style={({ pressed }) => [
+            styles.quickPrintBanner,
+            { transform: [{ scale: pressed ? 0.98 : 1 }] },
+          ]}
+        >
+          <LinearGradient
+            colors={[Colors.gold, Colors.goldDark]}
+            style={styles.quickPrintGradient}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+          >
+            <View style={styles.quickPrintIconWrap}>
+              <Ionicons name="print" size={32} color="#FFFFFF" />
+            </View>
+            <View style={styles.quickPrintContent}>
+              <Text style={styles.quickPrintTitle}>Impressão Rápida</Text>
+              <Text style={styles.quickPrintDesc}>
+                Envie PDF ou imagens e retire na loja
+              </Text>
+            </View>
+            <Ionicons name="chevron-forward" size={24} color="rgba(255,255,255,0.7)" />
+          </LinearGradient>
+        </Pressable>
+
         <View style={styles.quickActionsSection}>
           <Text style={styles.sectionTitle}>Acesso Rápido</Text>
           <View style={styles.quickActionsGrid}>
@@ -332,6 +358,45 @@ const styles = StyleSheet.create({
     backgroundColor: "#C8A95130",
     alignItems: "center",
     justifyContent: "center",
+  },
+  quickPrintBanner: {
+    marginHorizontal: 16,
+    marginTop: 20,
+    borderRadius: 18,
+    overflow: "hidden",
+    shadowColor: Colors.gold,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.25,
+    shadowRadius: 12,
+    elevation: 5,
+  },
+  quickPrintGradient: {
+    flexDirection: "row",
+    alignItems: "center",
+    padding: 18,
+    gap: 14,
+  },
+  quickPrintIconWrap: {
+    width: 56,
+    height: 56,
+    borderRadius: 16,
+    backgroundColor: "rgba(255,255,255,0.2)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  quickPrintContent: {
+    flex: 1,
+  },
+  quickPrintTitle: {
+    fontSize: 18,
+    fontFamily: "Nunito_800ExtraBold",
+    color: "#FFFFFF",
+  },
+  quickPrintDesc: {
+    fontSize: 13,
+    fontFamily: "Nunito_400Regular",
+    color: "rgba(255,255,255,0.8)",
+    marginTop: 2,
   },
   quickActionsSection: {
     marginTop: 24,

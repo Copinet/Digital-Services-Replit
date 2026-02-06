@@ -81,6 +81,16 @@ function RootLayoutNav() {
           headerTitleStyle: { fontFamily: "Nunito_700Bold", fontSize: 18 },
         }}
       />
+      <Stack.Screen
+        name="quick-print"
+        options={{
+          headerShown: true,
+          title: "Impressão Rápida",
+          headerTintColor: "#C8A951",
+          headerStyle: { backgroundColor: "#FAFAFA" },
+          headerTitleStyle: { fontFamily: "Nunito_700Bold", fontSize: 18 },
+        }}
+      />
     </Stack>
   );
 }
